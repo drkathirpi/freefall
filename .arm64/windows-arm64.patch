@@ -138,3 +138,18 @@ index 13bf0f9..faaf772 100644
    $Version = $Matches[1]
  }
  $Logs = Split-Path -Parent $Msi
+diff --git a/clients/windows/packaging/freefall.cmd b/clients/windows/packaging/freefall.cmd
+index a9ad400..14a9ec3 100644
+--- a/clients/windows/packaging/freefall.cmd
++++ b/clients/windows/packaging/freefall.cmd
+@@ -106,7 +106,9 @@ rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
+ rem so the task stays one argument.
+ setlocal EnableDelayedExpansion
+ set "TASK=!TASK:"=!"
+-"!CLIENT!" --text "!TASK!"
++rem ARM64 build: 300 s per task (the client's default is 30 s, too short for a
++rem slow or local model).
++"!CLIENT!" --text "!TASK!" --seconds 300
+ endlocal
+ echo.
+ goto ask

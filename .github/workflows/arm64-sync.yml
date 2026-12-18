@@ -38,6 +38,7 @@ jobs:
       stop: ${{ steps.plan.outputs.stop }}
       targets: ${{ steps.plan.outputs.targets }}
       keepalive: ${{ steps.plan.outputs.keepalive }}
+      patch_sha: ${{ steps.plan.outputs.patch_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -216,6 +217,10 @@ jobs:
             gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --cleanup-tag -y 2>/dev/null || true
             gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "$title" --notes-file notes.md --prerelease --latest=false
+          elif gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Rebuilt (the ARM64 patch changed): replace its files and notes.
+            gh release upload "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --latest
           else
             gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "$title" --notes-file notes.md --latest
@@ -236,6 +241,7 @@ jobs:
       - name: Record what was built
         env:
           TARGETS: ${{ needs.plan.outputs.targets }}
+          PATCH_SHA: ${{ needs.plan.outputs.patch_sha }}
         run: |
           python3 -I - <<'PY'
           import datetime, json, os, pathlib
@@ -246,6 +252,7 @@ jobs:
                   s["nightly_sha"] = t["ref"]
               else:
                   s["release"] = t["ref"]
+          s["patch_sha"] = os.environ["PATCH_SHA"]
           s["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
           p.write_text(json.dumps(s, indent=2) + "\n")
           PY
