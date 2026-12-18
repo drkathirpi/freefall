@@ -1,0 +1,268 @@
+# Daily: keep this fork's Windows ARM64 installers in step with the official
+# Freefall repository (walidboulanouar/freefall), until it ships its own.
+#
+# Each day it reads .arm64/plan.py's plan, then for each build it needs:
+#   - checks out the official code (its latest release tag, or main),
+#   - applies .arm64/windows-arm64.patch (the ARM64 build changes),
+#   - builds the MSI on windows-11-arm and installs, checks and removes it,
+#   - publishes it here: release "<tag>-arm64" for an official release,
+#     pre-release "nightly-arm64" for the official main branch.
+# When the official latest release has a Windows ARM64 MSI, it opens an issue
+# saying so and turns itself off. A failed run opens an issue too.
+name: ARM64 sync
+
+on:
+  schedule:
+    - cron: "17 21 * * *"   # 02:47 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: walidboulanouar/freefall
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # turn this workflow off once it is not needed
+      issues: write
+    outputs:
+      stop: ${{ steps.plan.outputs.stop }}
+      targets: ${{ steps.plan.outputs.targets }}
+      keepalive: ${{ steps.plan.outputs.keepalive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .arm64/plan.py
+      - name: The official project ships Windows ARM64 now
+        if: steps.plan.outputs.stop == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "Official Freefall now ships Windows ARM64: ARM64 sync turned off" \
+            --body "The latest release of https://github.com/$UPSTREAM includes a Windows ARM64 MSI, so this fork's daily ARM64 build is no longer needed. The ARM64 sync workflow has been turned off. Install from https://github.com/$UPSTREAM/releases/latest from now on."
+          gh workflow disable arm64-sync.yml -R "$GITHUB_REPOSITORY"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.stop == 'false' && needs.plan.outputs.targets != '[]'
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          path: fork
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ matrix.target.ref }}
+          fetch-depth: 0
+          path: src
+      - name: Apply the ARM64 build changes
+        shell: pwsh
+        working-directory: src
+        run: |
+          git -c user.name=arm64-sync -c user.email=arm64-sync@users.noreply.github.com apply --3way --whitespace=nowarn ../fork/.arm64/windows-arm64.patch
+          if ($LASTEXITCODE -ne 0) { throw "the ARM64 patch no longer applies to $env:REF: the official build script changed" }
+          git diff --stat
+        env:
+          REF: ${{ matrix.target.ref }}
+      - name: Versions the official tree asks for
+        id: v
+        shell: pwsh
+        working-directory: src
+        run: |
+          $script = Get-Content -Raw clients/windows/packaging/build-msi.ps1
+          if ($script -notmatch '\$PythonVersion = "(3\.\d+)\.(\d+)"') { throw "no PythonVersion default in build-msi.ps1" }
+          "python_minor=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "python_full=$($Matches[1]).$($Matches[2])" >> $env:GITHUB_OUTPUT
+          $rel = Get-Content -Raw .github/workflows/release.yml
+          $rust = if ($rel -match 'RUST_TOOLCHAIN:\s*"([\d.]+)"') { $Matches[1] } else { "stable" }
+          "rust=$rust" >> $env:GITHUB_OUTPUT
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          "version=$($version.Trim())" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ steps.v.outputs.python_minor }}
+          architecture: arm64
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+      - name: Rust toolchain (ARM64 host)
+        shell: pwsh
+        env:
+          RUST_TOOLCHAIN: ${{ steps.v.outputs.rust }}
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile "$env:RUNNER_TEMP\rustup-init.exe" -UseBasicParsing
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal --default-toolchain none --no-modify-path
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed" }
+            "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+          }
+          $tc = "$env:RUST_TOOLCHAIN-aarch64-pc-windows-msvc"
+          rustup toolchain install $tc --profile minimal --no-self-update
+          rustup default $tc
+          rustc -vV
+      - name: Build the MSI
+        shell: pwsh
+        working-directory: src
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          PY_FULL: ${{ steps.v.outputs.python_full }}
+        run: |
+          $extra = @()
+          # The patch pins the ARM64 archive for 3.13.17. For a newer Python the
+          # official tree moved to, take python.org's archive hash; the strict
+          # signer check in build-msi.ps1 still decides what may ship.
+          if ($env:PY_FULL -ne "3.13.17") {
+            $zip = Join-Path $env:RUNNER_TEMP "embed-arm64.zip"
+            Invoke-WebRequest -Uri "https://www.python.org/ftp/python/$env:PY_FULL/python-$env:PY_FULL-embed-arm64.zip" -OutFile $zip -UseBasicParsing
+            $extra = @("-PythonSha256", (Get-FileHash -Algorithm SHA256 $zip).Hash)
+          }
+          clients/windows/packaging/build-msi.ps1 -HostPython python -Arch arm64 -Version $env:VERSION @extra
+      - name: Install, check and remove the MSI
+        shell: pwsh
+        working-directory: src
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-arm64.msi")
+          if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
+          python -I scripts/ci/check_msi.py tables $msi[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+          New-Item -ItemType Directory -Force -Path ../out | Out-Null
+          Copy-Item $msi[0].FullName ../out/Freefall-windows-arm64.msi
+          (Get-FileHash -Algorithm SHA256 ../out/Freefall-windows-arm64.msi).Hash.ToLowerInvariant() | Set-Content -NoNewline ../out/Freefall-windows-arm64.msi.sha256
+          "$env:VERSION" | Set-Content -NoNewline ../out/version.txt
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: arm64-${{ matrix.target.kind }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: arm64-${{ matrix.target.kind }}
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ matrix.target.kind }}
+          REF: ${{ matrix.target.ref }}
+          TAG: ${{ matrix.target.tag }}
+          LABEL: ${{ matrix.target.label }}
+        run: |
+          set -euo pipefail
+          version="$(cat dist/version.txt)"
+          sum="$(cat dist/Freefall-windows-arm64.msi.sha256)"
+          [ "$(sha256sum dist/Freefall-windows-arm64.msi | cut -d' ' -f1)" = "$sum" ] || { echo "::error::SHA-256 mismatch"; exit 1; }
+          if [ "$KIND" = release ]; then
+            title="Freefall $version for Windows ARM64"
+            what="the official release [$LABEL](https://github.com/$UPSTREAM/releases/tag/$REF)"
+          else
+            title="Freefall nightly for Windows ARM64 ($version, $LABEL)"
+            what="the official main branch at [${REF:0:7}](https://github.com/$UPSTREAM/commit/$REF), built $(date -u +%Y-%m-%d)"
+          fi
+          {
+            echo "Freefall $version for **Windows on ARM (ARM64)**, built from $what with this fork's ARM64 build changes."
+            echo
+            echo "Built and install-tested automatically on GitHub's windows-11-arm runner ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."
+            echo
+            if [ "$KIND" = nightly ]; then echo "Nightly: the newest official code, less tested than a release. Replaced on each change."; echo; fi
+            echo "Not code-signed: Windows SmartScreen may warn (More info, then Run anyway)."
+            echo
+            echo "SHA-256: \`$sum\`"
+          } > notes.md
+          files=(dist/Freefall-windows-arm64.msi dist/Freefall-windows-arm64.msi.sha256)
+          if [ "$KIND" = nightly ]; then
+            gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --cleanup-tag -y 2>/dev/null || true
+            gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file notes.md --prerelease --latest=false
+          else
+            gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file notes.md --latest
+          fi
+
+  state:
+    needs: [plan, publish]
+    if: >-
+      always() && needs.plan.outputs.stop == 'false' &&
+      (needs.publish.result == 'success' ||
+       (needs.plan.outputs.targets == '[]' && needs.plan.outputs.keepalive == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Record what was built
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          python3 -I - <<'PY'
+          import datetime, json, os, pathlib
+          p = pathlib.Path(".arm64/state.json")
+          s = json.loads(p.read_text()) if p.exists() else {}
+          for t in json.loads(os.environ["TARGETS"]):
+              if t["kind"] == "nightly":
+                  s["nightly_sha"] = t["ref"]
+              else:
+                  s["release"] = t["ref"]
+          s["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+          p.write_text(json.dumps(s, indent=2) + "\n")
+          PY
+          git config user.name "arm64-sync"
+          git config user.email "arm64-sync@users.noreply.github.com"
+          git add .arm64/state.json
+          git commit -m "ARM64 sync: state [skip ci]"
+          git push
+
+  failed:
+    needs: [plan, build, publish, state]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="ARM64 sync failed"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          n="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "Failed again: $url"
+          else gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "The daily ARM64 build failed: $url. The last published installers stay available. Most likely the official build script changed and .arm64/windows-arm64.patch needs updating."; fi
