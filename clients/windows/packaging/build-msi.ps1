@@ -135,6 +135,7 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "21CA9DD6DA7C57C3A599880D17317D7BDA31899C" = "Microsoft Corporation"  # ARM64 vcruntime140_1.dll (windows-11-arm, Python 3.13.17)
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -149,16 +150,8 @@ foreach ($f in $PyBinaries) {
   $thumb = if ($cert) { $cert.Thumbprint.ToUpperInvariant() } else { "" }
   if ($MsFiles -ccontains $f.Name -and (Get-FullDir $f.DirectoryName) -eq $PyDirFull) {
     $ok = $sig.Status -eq "Valid" -and $MsSigners.ContainsKey($thumb) -and $cn -ceq $MsSigners[$thumb]
-    if (-not $ok -and $Arch -eq "arm64" -and $sig.Status -eq "Valid" -and $cn -cin @($MsSigners.Values + "Microsoft Corporation")) {
-      Write-Host "note: $($f.Name) is validly signed by '$cn' under a thumbprint not pinned yet ($thumb)"
-      $ok = $true
-    }
   } else {
     $ok = $sig.Status -eq "Valid" -and $cn -ceq $PsfName -and $PsfThumbprints -ccontains $thumb
-    if (-not $ok -and $Arch -eq "arm64" -and $sig.Status -eq "Valid" -and $cn -ceq $PsfName) {
-      Write-Host "note: $($f.Name) is validly signed by the PSF under a thumbprint not pinned yet ($thumb)"
-      $ok = $true
-    }
   }
   if (-not $ok) {
     $Unexpected += "$($f.Name): status $($sig.Status), signer '$cn', thumbprint $thumb"
