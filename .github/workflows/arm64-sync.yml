@@ -267,6 +267,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="ARM64 sync failed"
+          # Forks start with Issues off; then the failed run itself (GitHub's
+          # Actions email) is the notice.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_issues)" != true ]; then
+            echo "::warning::Issues are off in this repository: no issue opened"; exit 0
+          fi
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           n="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
           if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "Failed again: $url"
