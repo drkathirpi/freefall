@@ -265,3 +265,14 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+
+## Windows on ARM (ARM64)
+
+`build-msi.ps1 -Arch arm64` builds `Freefall-<version>-arm64.msi`: a native
+ARM64 client, the python.org ARM64 embeddable Python (pinned SHA-256), and the
+`win_arm64` wheels from the same hash lock (`scripts/brain-lock-windows.txt`).
+Run it on an ARM64 Windows PC with the ARM64 Rust toolchain
+(`rustup default stable-aarch64-pc-windows-msvc`), an ARM64 Python 3.13, the
+.NET SDK and Visual Studio Build Tools with the ARM64 C++ tools. In CI,
+`.github/workflows/windows-arm64.yml` does this on the `windows-11-arm` runner
+(Actions tab, "Windows ARM64 MSI", Run workflow) and uploads the MSI.

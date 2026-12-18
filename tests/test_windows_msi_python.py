@@ -39,7 +39,12 @@ def test_the_bundled_python_is_the_pinned_python_org_embeddable_zip():
     version, sha = default("PythonVersion"), default("PythonSha256")
     assert re.fullmatch(r"3\.\d+\.\d+", version)
     assert re.fullmatch(r"[0-9a-f]{64}", sha)
-    assert "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip" in SCRIPT
+    assert "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($ArchInfo.Embed).zip" in SCRIPT
+    # x64 and ARM64 each name python.org's file and pin its SHA-256.
+    for embed in ("amd64", "arm64"):
+        m = re.search(rf'Embed = "{embed}";[^}}]*Sha = "([0-9a-f]{{64}})"', SCRIPT)
+        assert m, f"no pinned SHA-256 for embed-{embed}"
+    assert re.search(rf'Embed = "amd64";[^}}]*Sha = "{sha}"', SCRIPT), "the x64 pin and the default differ"
     assert "Get-FileHash -Algorithm SHA256" in SCRIPT
     # No unsigned standalone CPython, and no URL or checksum from outside the script.
     assert "python-build-standalone" not in SCRIPT.split("#>", 1)[1]
