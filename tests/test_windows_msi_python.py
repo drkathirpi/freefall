@@ -39,7 +39,9 @@ def test_the_bundled_python_is_the_pinned_python_org_embeddable_zip():
     version, sha = default("PythonVersion"), default("PythonSha256")
     assert re.fullmatch(r"3\.\d+\.\d+", version)
     assert re.fullmatch(r"[0-9a-f]{64}", sha)
-    assert "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($ArchInfo.Embed).zip" in SCRIPT
+    assert (
+        "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($ArchInfo.Embed).zip" in SCRIPT
+    )
     # x64 and ARM64 each name python.org's file and pin its SHA-256.
     for embed in ("amd64", "arm64"):
         m = re.search(rf'Embed = "{embed}";[^}}]*Sha = "([0-9a-f]{{64}})"', SCRIPT)
