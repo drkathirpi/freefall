@@ -1,4 +1,6 @@
 {
-  "nightly_sha": "6557f210e3569c6496ae322391da630d515460d6",
-  "updated": "2026-12-18T05:19:18+00:00"
+  "nightly_sha": "7b05b12df38fde584642d2765e3b57d56124b8e6",
+  "updated": "2026-12-18T06:28:19+00:00",
+  "release": "v0.3.0",
+  "patch_sha": "2e336d2d0e93203cca7158b3f4b8672f2a7d54b72611ce1e37cb0894d6c14c33"
 }
